@@ -1,7 +1,7 @@
 {
  "format": 1,
  "maj": "2026-12-04",
- "note": "Horaires officiels du ministère des Habous, lus sur le calendrier mensuel. Calcul de secours : Fajr 19°, Icha 17°, Asr ombre simple.",
+ "note": "Horaires officiels du ministère des Habous, lus sur le calendrier mensuel (حصة صلاتي).",
  "villes": [
   {
    "city": "الرباط ـ سلا والنواحي",
