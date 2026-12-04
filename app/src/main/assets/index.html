@@ -739,6 +739,16 @@ input[type=time]{font:inherit;font-size:.76rem;border:1px solid var(--rule);bord
       </div>
     </div>
 
+    <div class="card pad" id="ghcard" style="margin-top:14px">
+      <h3>الجدول الرسمي على GitHub</h3>
+      <p class="note" style="margin:0 0 6px">يُحمَّل الجدول الرسمي المنشور تلقائيًا عند فتح التطبيق، فتشترك فيه كل التطبيقات (التلفاز وغيره). وبعد قراءة صورة الشهر الجديد، صدّر الملف وارفعه إلى المستودع باسم horaires.json.</p>
+      <div class="status" id="ghStatus"></div>
+      <div class="row">
+        <button class="act ghost" id="btnGhLoad">تحميل الجدول من GitHub</button>
+        <button class="act" id="btnGhExport">تصدير horaires.json</button>
+      </div>
+    </div>
+
     <div class="card pad hidden" id="sharecard" style="margin-top:14px">
       <h3>مشاركة التطبيق</h3>
       <p class="note" style="margin:0 0 10px">أرسل التطبيق لمن تحب عبر واتساب أو غيره: يصله ملف «حصة صلاتي.apk» ويثبّته مباشرة. عند التثبيت يطلب أندرويد السماح بتطبيق من خارج المتجر.</p>
@@ -3000,6 +3010,73 @@ $("#btnShareFile").addEventListener("click",async()=>{
 });
 
 /* =====================================================================
+   8 bis. Jeu d'horaires partagé sur GitHub (horaires.json)
+   Le même fichier sert à Météo TV et à toute autre appli : priorité au tableau
+   officiel lu sur la photo ; le calcul ne sert qu'en l'absence de tableau.
+   ===================================================================== */
+const GH_URL="https://raw.githubusercontent.com/Mrani-hub/hissat-salati/main/horaires.json";
+const K_GH="gh-horaires-v1";
+let GHFILE=null;
+const setGh=(m,c="")=>{const e=$("#ghStatus");if(e){e.textContent=m;e.className="status "+c;}};
+function ghDist(a,b){const R=Math.PI/180,x=Math.sin((b.lat-a.lat)*R/2)**2+Math.cos(a.lat*R)*Math.cos(b.lat*R)*Math.sin((b.lon-a.lon)*R/2)**2;return 12742*Math.asin(Math.sqrt(x));}
+function ghVille(file,name){
+  if(!file||!Array.isArray(file.villes))return null;
+  const c=CITIES.find(v=>v.n===name);
+  return file.villes.find(v=>v.city===name)||(c?file.villes.find(v=>v.lat!=null&&ghDist(v,{lat:c.lat,lon:c.lon})<40):null)||null;
+}
+async function syncGitHub(manual){
+  if(manual)setGh("جارٍ التحميل…");
+  try{
+    const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),12000);
+    const r=await fetch(GH_URL+"?t="+Date.now(),{cache:"no-store",signal:ctl.signal});clearTimeout(tm);
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    const j=await r.json();if(!Array.isArray(j.villes))throw new Error("format");
+    GHFILE=j;await Store.set(K_GH,j);
+  }catch(e){
+    GHFILE=GHFILE||(await Store.get(K_GH));
+    if(manual||!GHFILE){setGh("تعذّر تحميل الملف من GitHub ("+(e.message||e)+").","err");}
+    if(!GHFILE)return;
+  }
+  const today=isoOf(nowLocal()),v=ghVille(GHFILE,MONTH.city);
+  if(!v){setGh(`لا يوجد في الملف جدول لمدينة ${MONTH.city}.`);return;}
+  const fm=(v.months||[]).find(m=>m.source!=="calcul"&&(m.days||[]).some(d=>d.greg===today));
+  const localOk=MONTH.source!=="calcul"&&MONTH.days.some(d=>d.greg===today);
+  if(fm&&!localOk){
+    await useMonth(JSON.parse(JSON.stringify(Object.assign({},fm,{city:MONTH.city,source:"officiel"}))));
+    ESTIMATED=false;showEstBanner();pushSchedule();
+    setGh(`✓ حُمّل الجدول الرسمي لشهر ${fm.hijriMonth} ${fm.hijriYear} من GitHub.`,"ok");
+  }else if(fm){setGh(`✓ الجدول الرسمي لشهر ${fm.hijriMonth} ${fm.hijriYear} موجود في التطبيق وعلى GitHub.`,"ok");}
+  else setGh(localOk?"الجدول الرسمي الحالي محفوظ في التطبيق؛ الملف على GitHub لا يغطي اليوم بعد: صدّره وارفعه.":"الملف على GitHub لا يغطي اليوم؛ المواقيت محسوبة مؤقتًا.");
+}
+function buildGhFile(){
+  const out=GHFILE?JSON.parse(JSON.stringify(GHFILE)):{format:1,villes:[]};
+  out.format=1;out.maj=isoOf(nowLocal());
+  out.note="Horaires officiels du ministère des Habous, lus sur le calendrier mensuel (حصة صلاتي).";
+  const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length);
+  let n=0;
+  for(const m of pool){
+    const c=CITIES.find(v=>v.n===m.city);if(!c)continue;
+    let v=out.villes.find(x=>x.city===m.city);
+    if(!v){v={city:m.city,lat:c.lat,lon:c.lon,months:[]};out.villes.push(v);}
+    const mm={hijriMonth:m.hijriMonth,hijriYear:m.hijriYear,source:"officiel",
+      days:m.days.map(d=>({greg:d.greg,hijri:d.hijri,fajr:d.fajr,shuruq:d.shuruq,dhuhr:d.dhuhr,asr:d.asr,maghrib:d.maghrib,isha:d.isha}))};
+    const i=v.months.findIndex(x=>x.days&&x.days[0]&&x.days[0].greg===mm.days[0].greg);
+    if(i>=0)v.months[i]=mm;else v.months.push(mm);
+    v.months.sort((a,b)=>a.days[0].greg<b.days[0].greg?-1:1);v.months=v.months.slice(-3);n++;
+  }
+  return{json:JSON.stringify(out,null,1),n};
+}
+$("#btnGhLoad").addEventListener("click",()=>syncGitHub(true));
+$("#btnGhExport").addEventListener("click",async()=>{
+  const{json,n}=buildGhFile();
+  if(!n){setGh("لا يوجد جدول رسمي في التطبيق لتصديره: اقرأ صورة الشهر أولًا.","err");return;}
+  try{
+    const file=new File([json],"horaires.json",{type:"application/json"});
+    setGh("الملف: "+await sendFile(file,"horaires.json")+". ارفعه إلى مستودع hissat-salati على GitHub بالاسم نفسه.","ok");
+  }catch(e){setGh("تعذّر إنشاء الملف ("+e.message+").","err");}
+});
+
+/* =====================================================================
    9. Démarrage
    ===================================================================== */
 (async()=>{
@@ -3032,6 +3109,8 @@ $("#btnShareFile").addEventListener("click",async()=>{
   await autoEstimate();
   showEstBanner();
   renderAll();
+  GHFILE=await Store.get(K_GH);
+  syncGitHub(false);setInterval(()=>syncGitHub(false),6*3600e3);
   geoBoot();                        // اتّباع الموقع : رسالة الحالة ثم التحقق
   let ticks=0, dayISO=isoOf(nowLocal());
   setInterval(()=>{
