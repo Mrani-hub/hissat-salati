@@ -744,9 +744,15 @@ input[type=time]{font:inherit;font-size:.76rem;border:1px solid var(--rule);bord
       <p class="note" style="margin:0 0 6px">يُحمَّل الجدول الرسمي المنشور تلقائيًا عند فتح التطبيق، فتشترك فيه كل التطبيقات (التلفاز وغيره). وبعد قراءة صورة الشهر الجديد، صدّر الملف وارفعه إلى المستودع باسم horaires.json.</p>
       <div class="status" id="ghStatus"></div>
       <div class="row">
+        <button class="act" id="btnGhPub">نشر على GitHub</button>
         <button class="act ghost" id="btnGhLoad">تحميل الجدول من GitHub</button>
-        <button class="act" id="btnGhExport">تصدير horaires.json</button>
+        <button class="act ghost" id="btnGhExport">تصدير horaires.json</button>
       </div>
+      <details id="ghTokBox" style="margin-top:10px"><summary style="cursor:pointer">مفتاح النشر (GitHub token)</summary>
+        <p class="note" style="margin:6px 0">مرة واحدة فقط: أنشئ على GitHub مفتاحًا خاصًا بمستودع hissat-salati وحده (Contents: Read and write) والصقه هنا. يبقى المفتاح في هذا الهاتف فقط.</p>
+        <input type="password" id="ghTok" placeholder="github_pat_…" autocomplete="off" style="width:100%;direction:ltr">
+        <div class="row" style="margin-top:8px"><button class="act ghost" id="btnTokSave">حفظ واختبار المفتاح</button><button class="act ghost" id="btnTokDel">حذف المفتاح</button></div>
+      </details>
     </div>
 
     <div class="card pad hidden" id="sharecard" style="margin-top:14px">
@@ -2784,7 +2790,13 @@ window.onImageText=function(txt){
     days=full;
   }
   days.forEach((d,i)=>{d.hijri=i+1;});
-  const m={city:sel.value||MONTH.city,hijriMonth:MONTH.hijriMonth||"",hijriYear:MONTH.hijriYear||"",
+  /* La ville choisie dans l'appli peut ne pas être celle du calendrier photographié
+     (téléphone resté sur une autre ville). Les horaires d'une ville sont propres à sa
+     position : on cherche la ville dont le calcul colle le mieux aux horaires lus. */
+  const guess=cityFromTimes(days),chosen=sel.value||MONTH.city;let cityNote="";
+  if(guess&&guess.city!==chosen&&guess.err<1.3&&guess.errChosen>guess.err+0.9){
+    cityNote=` ⚠ الجدول يطابق مدينة ${guess.city} (فرق ${guess.err.toFixed(1)} د) وليس ${chosen} (فرق ${guess.errChosen.toFixed(1)} د): نُسب إلى ${guess.city}.`;}
+  const m={city:cityNote?guess.city:chosen,hijriMonth:MONTH.hijriMonth||"",hijriYear:MONTH.hijriYear||"",
            source:"officiel",days,
            note:NOTE_IMG};
   /* l'étiquette hégirienne du mois, déduite du premier jour lu */
@@ -2792,8 +2804,18 @@ window.onImageText=function(txt){
   if(h&&h.d<=3){m.hijriMonth=h.name;m.hijriYear=h.y;}
   pending=normalizeMonth(m);
   showEditor(pending);
-  setStatus(`قُرئ ${pending.days.length} يومًا من الصورة، ابتداءً من ${FR_DATE.format(parseISO(start))}`+(filled?`، منها ${filled} يومًا تعذّرت قراءتها فحُسبت`:"")+`. راجع الأرقام سطرًا سطرًا ثم احفظ.`,"ok");
+  setStatus(`قُرئ ${pending.days.length} يومًا من الصورة، ابتداءً من ${FR_DATE.format(parseISO(start))}`+cityNote+(filled?`، منها ${filled} يومًا تعذّرت قراءتها فحُسبت`:"")+`. راجع الأرقام سطرًا سطرًا ثم احفظ.`,"ok");
 };
+
+function cityFromTimes(days){
+  const mn=t=>{const p=String(t||"").split(":");return(+p[0])*60+(+p[1]);};
+  const K=["fajr","shuruq","dhuhr","asr","maghrib","isha"],sample=days.filter((d,i)=>i%3===0&&d.fajr).slice(0,10);
+  if(sample.length<4)return null;
+  const errOf=c=>{let s=0,n=0;for(const d of sample){const t=prayerTimes(d.greg,c.lat,c.lon,tzAnchor(d.greg));if(!t)continue;
+    K.forEach(k=>{if(d[k]&&t[k]){s+=Math.abs(mn(d[k])-mn(t[k]));n++;}});}return n?s/n:99;};
+  let best=null;for(const c of CITIES){const e=errOf(c);if(!best||e<best.err)best={city:c.n,err:e};}
+  const ch=CITIES.find(c=>c.n===(sel.value||MONTH.city));if(best)best.errChosen=ch?errOf(ch):99;
+  return best;}
 
 /* --- éditeur de vérification --- */
 function showEditor(m){
@@ -2815,6 +2837,7 @@ $("#btnSave").addEventListener("click",async()=>{
   ESTIMATED=false; showEstBanner();        // on repart sur un vrai tableau
   $("#editor").classList.add("hidden");
   setStatus(`حُفظ الشهر لمدينة ${MONTH.city}. تبقى المتابعة المسجّلة كما هي.`,"ok");
+  if(MONTH.source!=="calcul")offerPublish();
 });
 $("#btnCancel").addEventListener("click",()=>{pending=null;$("#editor").classList.add("hidden");setStatus("");});
 
@@ -3063,10 +3086,54 @@ function buildGhFile(){
     const i=v.months.findIndex(x=>x.days&&x.days[0]&&x.days[0].greg===mm.days[0].greg);
     if(i>=0)v.months[i]=mm;else v.months.push(mm);
     v.months.sort((a,b)=>a.days[0].greg<b.days[0].greg?-1:1);v.months=v.months.slice(-3);n++;
+    /* même tableau publié auparavant sous une autre ville (erreur de ville) : on le retire */
+    const sig=x=>x.days.map(d=>d.greg+d.fajr+d.maghrib+d.isha).join("|"),me=sig(mm);
+    out.villes.forEach(o=>{if(o!==v)o.months=(o.months||[]).filter(x=>!(x.days&&sig(x)===me));});
+    out.villes=out.villes.filter(o=>o.months&&o.months.length);
   }
   return{json:JSON.stringify(out,null,1),n};
 }
 $("#btnGhLoad").addEventListener("click",()=>syncGitHub(true));
+/* ---- Publication directe sur GitHub (API « contents ») ---- */
+const GH_API="https://api.github.com/repos/Mrani-hub/hissat-salati/contents/horaires.json";
+const K_TOK="gh-token-v1";
+let pubArmed=0;
+const b64e=t=>btoa(unescape(encodeURIComponent(t))),b64d=t=>decodeURIComponent(escape(atob(String(t).replace(/\s/g,""))));
+function ghHead(tok){return{"Authorization":"Bearer "+tok,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};}
+function pubSummary(){const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length);
+  const seen=new Set(),out=[];pool.forEach(m=>{const k=m.city+m.days[0].greg;if(!seen.has(k)){seen.add(k);out.push(`${m.hijriMonth} ${m.hijriYear} — ${m.city}`);}});return out;}
+async function offerPublish(){const tok=await Store.get(K_TOK);
+  $("#ghcard").scrollIntoView({behavior:"smooth",block:"center"});
+  if(!tok){setGh("لنشر الجدول الجديد مباشرة، أضف مفتاح النشر مرة واحدة (أسفل هذه البطاقة)، أو استعمل «تصدير horaires.json».");$("#ghTokBox").open=true;return;}
+  pubArmed=Date.now();$("#btnGhPub").textContent="تأكيد النشر";
+  setGh("سيُنشر على GitHub: "+pubSummary().join(" · ")+". تحقّق من اسم المدينة ثم اضغط «تأكيد النشر».");}
+$("#btnGhPub").addEventListener("click",async()=>{
+  const tok=await Store.get(K_TOK);
+  if(!tok){setGh("أضف أولًا مفتاح النشر (أسفل هذه البطاقة).","err");$("#ghTokBox").open=true;return;}
+  if(Date.now()-pubArmed>60000){pubArmed=Date.now();$("#btnGhPub").textContent="تأكيد النشر";
+    setGh("سيُنشر على GitHub: "+pubSummary().join(" · ")+". تحقّق من اسم المدينة ثم اضغط «تأكيد النشر».");return;}
+  pubArmed=0;$("#btnGhPub").textContent="نشر على GitHub";setGh("جارٍ النشر…");
+  try{
+    let sha=null;const g=await fetch(GH_API+"?ref=main&t="+Date.now(),{headers:ghHead(tok),cache:"no-store"});
+    if(g.status===401||g.status===403)throw new Error("المفتاح غير صالح أو لا يملك صلاحية الكتابة");
+    if(g.ok){const j=await g.json();sha=j.sha;try{GHFILE=JSON.parse(b64d(j.content));}catch(e){}}
+    else if(g.status!==404)throw new Error("HTTP "+g.status);
+    const{json,n}=buildGhFile();if(!n)throw new Error("لا يوجد جدول رسمي في التطبيق");
+    const body={message:"Horaires officiels — "+pubSummary().slice(-1)[0],content:b64e(json),branch:"main"};if(sha)body.sha=sha;
+    const r=await fetch(GH_API,{method:"PUT",headers:Object.assign({"Content-Type":"application/json"},ghHead(tok)),body:JSON.stringify(body)});
+    if(!r.ok){const t=await r.text();throw new Error("HTTP "+r.status+" "+t.slice(0,80));}
+    GHFILE=JSON.parse(json);await Store.set(K_GH,GHFILE);
+    setGh("✓ نُشر الجدول على GitHub. سيأخذه التلفاز (Météo TV) عند فتحه أو خلال 6 ساعات.","ok");
+  }catch(e){setGh("تعذّر النشر: "+e.message,"err");}
+});
+$("#btnTokSave").addEventListener("click",async()=>{const t=$("#ghTok").value.trim();if(!t)return;setGh("جارٍ اختبار المفتاح…");
+  try{const r=await fetch("https://api.github.com/repos/Mrani-hub/hissat-salati",{headers:ghHead(t)});
+    if(!r.ok)throw new Error("HTTP "+r.status);const j=await r.json();
+    if(j.permissions&&j.permissions.push===false)throw new Error("المفتاح لا يملك صلاحية الكتابة (Contents: Read and write)");
+    await Store.set(K_TOK,t);$("#ghTok").value="";$("#ghTokBox").open=false;setGh("✓ حُفظ المفتاح. يمكنك الآن النشر مباشرة.","ok");}
+  catch(e){setGh("المفتاح غير صالح: "+e.message,"err");}});
+$("#btnTokDel").addEventListener("click",async()=>{await Store.set(K_TOK,"");setGh("حُذف المفتاح من هذا الهاتف.");});
+Store.get(K_TOK).then(t=>{if(t)$("#ghTok").placeholder="✓ المفتاح محفوظ — الصق مفتاحًا جديدًا لتغييره";});
 $("#btnGhExport").addEventListener("click",async()=>{
   const{json,n}=buildGhFile();
   if(!n){setGh("لا يوجد جدول رسمي في التطبيق لتصديره: اقرأ صورة الشهر أولًا.","err");return;}
