@@ -1,10 +1,8 @@
 package ma.hissatsalati;
 
-import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.Handler;
@@ -30,7 +28,7 @@ import java.util.regex.Pattern;
  * Mise à jour de l'application depuis GitHub Releases.
  *  - check()    : interroge l'API GitHub, lit l'étiquette de la dernière Release
  *                 (v<versionName>-<versionCode>) et la compare au build installé.
- *  - download() : récupère l'APK signé avec DownloadManager dans le dossier privé
+ *  - download() : récupère l'APK signé (connexion directe) dans le dossier privé
  *                 de l'application et suit l'avancement.
  *  - install()  : ouvre l'installateur Android sur le fichier téléchargé (permission
  *                 REQUEST_INSTALL_PACKAGES ; Android vérifie lui-même que la signature
@@ -128,60 +126,67 @@ public final class Updater {
         }
     }
 
-    /** Télécharge l'APK, appelle onProgress toutes les 500 ms, puis onDone ou onError. */
-    static void download(Context c, OnDownload cb) {
+    /**
+     * Télécharge l'APK directement (sans DownloadManager, qui pouvait rester bloqué à 0 %
+     * selon les réglages du téléphone), appelle onProgress régulièrement, puis onDone ou
+     * onError avec une raison lisible. Les rappels arrivent sur le fil principal.
+     */
+    static void download(Context c, final OnDownload cb) {
         final Context app = c.getApplicationContext();
         File dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) { cb.onError("stockage indisponible"); return; }
         final File target = new File(dir, APK_NAME);
-        if (target.exists() && !target.delete()) { cb.onError("ancien fichier"); return; }
-
-        final DownloadManager dm = (DownloadManager) app.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (dm == null) { cb.onError("DownloadManager"); return; }
-        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(APK_URL))
-                .setTitle(app.getString(R.string.app_name))
-                .setDescription(app.getString(R.string.update_downloading))
-                .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, APK_NAME);
-        final long id;
-        try {
-            id = dm.enqueue(req);
-        } catch (Exception e) {
-            cb.onError(e.getMessage() == null ? "enqueue" : e.getMessage());
-            return;
-        }
-
+        final File part = new File(dir, APK_NAME + ".part");
         final Handler h = new Handler(Looper.getMainLooper());
-        h.postDelayed(new Runnable() {
-            @Override public void run() {
-                Cursor cur = null;
-                try {
-                    cur = dm.query(new DownloadManager.Query().setFilterById(id));
-                    if (cur == null || !cur.moveToFirst()) { cb.onError("annulé"); return; }
-                    int status = cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                    long done = cur.getLong(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-                    long total = cur.getLong(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
-                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        cb.onProgress(100);
-                        cb.onDone(target);
-                        return;
+        new Thread(new Runnable() { @Override public void run() {
+            HttpURLConnection conn = null;
+            try {
+                String u = APK_URL;
+                for (int i = 0; ; i++) {
+                    if (i > 6) throw new Exception("trop de redirections");
+                    conn = (HttpURLConnection) new URL(u).openConnection();
+                    conn.setConnectTimeout(20000); conn.setReadTimeout(30000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty("User-Agent", "hissat-salati");
+                    int code = conn.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null) throw new Exception("redirection sans adresse");
+                        u = new URL(new URL(u), loc).toString();
+                        continue;
                     }
-                    if (status == DownloadManager.STATUS_FAILED) {
-                        int reason = cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-                        cb.onError("code " + reason);
-                        return;
-                    }
-                    cb.onProgress(total > 0 ? (int) (done * 100 / total) : 0);
-                } catch (Exception e) {
-                    cb.onError(e.getMessage() == null ? "lecture" : e.getMessage());
-                    return;
-                } finally {
-                    if (cur != null) cur.close();
+                    if (code != 200) throw new Exception("le serveur a répondu " + code);
+                    break;
                 }
-                h.postDelayed(this, 500);
+                final long total = conn.getContentLengthLong();
+                if (part.exists()) part.delete();
+                InputStream in = conn.getInputStream();
+                java.io.OutputStream out = new java.io.FileOutputStream(part);
+                byte[] buf = new byte[65536]; int n; long done = 0, last = 0;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n); done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - last > 300 && total > 0) {
+                        last = now; final int pct = (int) (done * 100 / total);
+                        h.post(new Runnable() { @Override public void run() { cb.onProgress(pct); } });
+                    }
+                }
+                out.close(); in.close();
+                if (total > 0 && done != total) throw new Exception("téléchargement incomplet (" + done + "/" + total + ")");
+                if (target.exists()) target.delete();
+                if (!part.renameTo(target)) throw new Exception("écriture du fichier impossible");
+                h.post(new Runnable() { @Override public void run() { cb.onProgress(100); cb.onDone(target); } });
+            } catch (Exception e) {
+                if (part.exists()) part.delete();
+                final String why = e instanceof java.net.UnknownHostException ? "pas de connexion Internet"
+                        : e instanceof java.net.SocketTimeoutException ? "connexion trop lente (délai dépassé)"
+                        : (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                h.post(new Runnable() { @Override public void run() { cb.onError(why); } });
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-        }, 500);
+        }}).start();
     }
 
     /**

@@ -2807,14 +2807,14 @@ window.onImageText=function(txt){
   setStatus(`قُرئ ${pending.days.length} يومًا من الصورة، ابتداءً من ${FR_DATE.format(parseISO(start))}`+cityNote+(filled?`، منها ${filled} يومًا تعذّرت قراءتها فحُسبت`:"")+`. راجع الأرقام سطرًا سطرًا ثم احفظ.`,"ok");
 };
 
-function cityFromTimes(days){
+function cityFromTimes(days,chosenCity){
   const mn=t=>{const p=String(t||"").split(":");return(+p[0])*60+(+p[1]);};
   const K=["fajr","shuruq","dhuhr","asr","maghrib","isha"],sample=days.filter((d,i)=>i%3===0&&d.fajr).slice(0,10);
   if(sample.length<4)return null;
   const errOf=c=>{let s=0,n=0;for(const d of sample){const t=prayerTimes(d.greg,c.lat,c.lon,tzAnchor(d.greg));if(!t)continue;
     K.forEach(k=>{if(d[k]&&t[k]){s+=Math.abs(mn(d[k])-mn(t[k]));n++;}});}return n?s/n:99;};
   let best=null;for(const c of CITIES){const e=errOf(c);if(!best||e<best.err)best={city:c.n,err:e};}
-  const ch=CITIES.find(c=>c.n===(sel.value||MONTH.city));if(best)best.errChosen=ch?errOf(ch):99;
+  const ch=CITIES.find(c=>c.n===(chosenCity||sel.value||MONTH.city));if(best)best.errChosen=ch?errOf(ch):99;
   return best;}
 
 /* --- éditeur de vérification --- */
@@ -3075,7 +3075,10 @@ function buildGhFile(){
   const out=GHFILE?JSON.parse(JSON.stringify(GHFILE)):{format:1,villes:[]};
   out.format=1;out.maj=isoOf(nowLocal());
   out.note="Horaires officiels du ministère des Habous, lus sur le calendrier mensuel (حصة صلاتي).";
-  const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length);
+  const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length)
+    .map(m=>Object.assign({},m,{city:trueCity(m)}))
+    /* même ville et même mois en double (ancien enregistrement) : on garde le premier, celui en cours */
+    .filter((m,i,a)=>a.findIndex(x=>x.city===m.city&&x.days[0].greg===m.days[0].greg)===i);
   let n=0;
   for(const m of pool){
     const c=CITIES.find(v=>v.n===m.city);if(!c)continue;
@@ -3100,7 +3103,10 @@ const K_TOK="gh-token-v1";
 let pubArmed=0;
 const b64e=t=>btoa(unescape(encodeURIComponent(t))),b64d=t=>decodeURIComponent(escape(atob(String(t).replace(/\s/g,""))));
 function ghHead(tok){return{"Authorization":"Bearer "+tok,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};}
-function pubSummary(){const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length);
+/* ville réelle d'un tableau d'après ses horaires (protège contre un tableau rangé sous la mauvaise ville) */
+function trueCity(m){const g=cityFromTimes(m.days,m.city);
+  return g&&g.city!==m.city&&g.err<1.3&&g.errChosen>g.err+0.9?g.city:m.city;}
+function pubSummary(){const pool=[OFFICIAL,MONTH,...Object.values(MONTHS||{})].filter(m=>m&&m.source!=="calcul"&&m.days&&m.days.length).map(m=>Object.assign({},m,{city:trueCity(m)}));
   const seen=new Set(),out=[];pool.forEach(m=>{const k=m.city+m.days[0].greg;if(!seen.has(k)){seen.add(k);out.push(`${m.hijriMonth} ${m.hijriYear} — ${m.city}`);}});return out;}
 async function offerPublish(){const tok=await Store.get(K_TOK);
   $("#ghcard").scrollIntoView({behavior:"smooth",block:"center"});
